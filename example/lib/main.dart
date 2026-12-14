@@ -22,12 +22,10 @@ class _DemoState extends State<Demo> {
       body: Center(
         child: AnimatedDigitWidget(
           value: _value,
-          digitHeight: 40,
           textStyle: const TextStyle(fontSize: 32, fontWeight: FontWeight.w600),
           enableSeparator: true,
           fractionDigits: 2,
           prefix: r'$',
-          duration: const Duration(milliseconds: 800),
         ),
       ),
       floatingActionButton: FloatingActionButton(

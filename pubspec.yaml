@@ -1,7 +1,6 @@
 name: pixil_animated_digits
 description: Odometer-style animated number widget. Each digit rolls to its new value, with thousands separators, decimals, prefix and suffix.
 version: 0.1.0
-repository: https://github.com/OWNER/pixil_animated_digits
 
 environment:
   sdk: ^3.8.0

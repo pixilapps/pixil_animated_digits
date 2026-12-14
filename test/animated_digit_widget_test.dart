@@ -6,11 +6,15 @@ import 'package:pixil_animated_digits/src/animated_digit_widget.dart' show forma
 Widget _host(num value) => Directionality(
   textDirection: TextDirection.ltr,
   child: Center(
-    child: AnimatedDigitWidget(value: value, digitHeight: 30, enableSeparator: true, currency: 'USD'),
+    child: AnimatedDigitWidget(value: value, enableSeparator: true, currency: ' USD', textStyle: const TextStyle(fontSize: 20)),
   ),
 );
 
-double _offsetOfCell(WidgetTester tester, int index) => tester.widgetList<ListView>(find.byType(ListView)).elementAt(index).controller!.offset;
+/// vertical offset of the incoming glyph [char] mid-roll
+double _incomingDy(WidgetTester tester, String char) {
+  final transform = tester.widget<Transform>(find.ancestor(of: find.text(char), matching: find.byType(Transform)).first);
+  return transform.transform.getTranslation().y;
+}
 
 void main() {
   test('formatDigits', () {
@@ -21,51 +25,38 @@ void main() {
     expect(formatDigits(100), '100');
   });
 
-  testWidgets('digits start at value and roll forward on change', (tester) async {
-    await tester.pumpWidget(_host(109));
-    expect(_offsetOfCell(tester, 0), 30); // 1
-    expect(_offsetOfCell(tester, 1), 0); // 0
-    expect(_offsetOfCell(tester, 2), 270); // 9
-    expect(find.text('USD'), findsOneWidget);
-
-    await tester.pumpWidget(_host(291));
-    await tester.pumpAndSettle();
-    expect(_offsetOfCell(tester, 0), 60); // 1 -> 2
-    expect(_offsetOfCell(tester, 1), 270); // 0 -> 9, animates on first change
-    expect(_offsetOfCell(tester, 2), 330); // 9 -> 1 rolls forward 2 steps through 0
+  testWidgets('at rest it is plain text, with a full semantics label', (tester) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(_host(-1234));
+    expect(find.text('-1,234'), findsOneWidget);
+    expect(find.text(' USD'), findsOneWidget);
+    expect(find.bySemanticsLabel('-1,234 USD'), findsOneWidget);
+    handle.dispose();
   });
 
-  testWidgets('rolling does not notify ancestors during build', (tester) async {
-    await tester.pumpWidget(const _Listener(value: 12));
-    await tester.pumpWidget(const _Listener(value: 34));
+  testWidgets('rising rolls up, falling rolls down, then settles to text', (tester) async {
+    await tester.pumpWidget(_host(12));
+    await tester.pumpWidget(_host(19));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(ClipRect), findsOneWidget); // only the units digit rolls
+    expect(_incomingDy(tester, '9'), greaterThan(0)); // comes in from below
     await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
+    expect(find.text('19'), findsOneWidget);
+
+    await tester.pumpWidget(_host(15));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(_incomingDy(tester, '5'), lessThan(0)); // comes in from above
+    await tester.pumpAndSettle();
+    expect(find.text('15'), findsOneWidget);
   });
 
-  testWidgets('length change rebuilds the row', (tester) async {
+  testWidgets('a gained digit grows into place, aligned from the units', (tester) async {
     await tester.pumpWidget(_host(999));
     await tester.pumpWidget(_host(1000));
+    await tester.pump(const Duration(milliseconds: 100));
+    // 999 -> 1,000: every place changes (thousands and the separator are new)
+    expect(find.byType(ClipRect), findsNWidgets(5));
     await tester.pumpAndSettle();
-    expect(find.text(','), findsOneWidget);
-    expect(find.byType(ListView), findsNWidgets(4));
-    expect(_offsetOfCell(tester, 0), 30);
+    expect(find.text('1,000'), findsOneWidget);
   });
-}
-
-class _Listener extends StatefulWidget {
-  const _Listener({required this.value});
-  final num value;
-  @override
-  State<_Listener> createState() => _ListenerState();
-}
-
-class _ListenerState extends State<_Listener> {
-  @override
-  Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
-    onNotification: (_) {
-      setState(() {});
-      return false;
-    },
-    child: _host(widget.value),
-  );
 }

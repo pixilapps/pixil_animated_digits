@@ -3,14 +3,15 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
-/// Renders [value] as a row of digits; each digit scrolls (odometer-style)
-/// to its new value when [value] changes.
+/// Shows [value] as an odometer: when it changes, each changed digit rolls
+/// (up when the value rises, down when it falls), a gained or lost digit grows
+/// or shrinks into place, and every slot eases to its new glyph's width.
+/// At rest it is a plain [Text].
 class AnimatedDigitWidget extends StatefulWidget {
-  AnimatedDigitWidget({
+  const AnimatedDigitWidget({
     super.key,
     required this.value,
-    required this.digitHeight,
-    TextStyle? textStyle,
+    this.textStyle,
     this.prefix,
     this.suffix,
     this.currency,
@@ -19,28 +20,30 @@ class AnimatedDigitWidget extends StatefulWidget {
     this.separateSymbol = ',',
     this.separateLength = 3,
     this.decimalSeparator = '.',
-    this.curve = Curves.easeInOut,
-    this.duration = const Duration(milliseconds: 300),
+    this.curve = Curves.easeInOutCubic,
+    this.duration = const Duration(milliseconds: 800),
   }) : assert(separateLength >= 1, 'separateLength must be >= 1'),
-       assert(fractionDigits >= 0, 'fractionDigits must be >= 0'),
-       textStyle = (textStyle ?? const TextStyle(fontSize: 22)).copyWith(color: textStyle?.color ?? const Color(0xFF000000));
+       assert(fractionDigits >= 0, 'fractionDigits must be >= 0');
 
-  /// The number to display. Negative values show an animated leading `-`.
+  /// The number to display. Negative values get a leading `-`.
   final num value;
 
-  /// Height of one digit cell; also the scroll distance per digit step.
-  /// Should be at least the rendered line height of [textStyle].
-  final double digitHeight;
+  /// Merged over the ambient [DefaultTextStyle], like [Text.style].
+  final TextStyle? textStyle;
 
-  final TextStyle textStyle;
+  /// Static text before the number.
   final String? prefix;
+
+  /// Static text after the number. Include a leading space if you want a gap.
+  final String? currency;
+
+  /// Static text after [currency].
   final String? suffix;
 
-  /// Text shown after the number, before [suffix].
-  final String? currency;
+  /// Decimals shown, truncated, not rounded.
   final int fractionDigits;
   final bool enableSeparator;
-  final String? separateSymbol;
+  final String separateSymbol;
   final int separateLength;
   final String decimalSeparator;
   final Curve curve;
@@ -56,150 +59,140 @@ class AnimatedDigitWidget extends StatefulWidget {
   }
 }
 
-class _AnimatedDigitWidgetState extends State<AnimatedDigitWidget> with WidgetsBindingObserver {
-  final List<_AnimatedSingleWidget> _widgets = [];
-  TextScaler? _textScaler;
-  bool _dirty = false;
+class _AnimatedDigitWidgetState extends State<AnimatedDigitWidget> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(vsync: this, duration: widget.duration);
+  late CurvedAnimation _roll = CurvedAnimation(parent: _controller, curve: widget.curve);
 
-  num get _value => widget.value;
-  bool get _isNegative => _value.isNegative;
+  /// the number rolling out, and whether the new one is higher
+  String _from = '';
+  bool _rising = true;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
+  /// glyph widths and line height for the current roll, measured once per roll
+  ({Map<String, double> widths, double height})? _glyphs;
 
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  void _markNeedRebuild() {
-    _widgets.clear();
-    _dirty = true;
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final scaler = MediaQuery.maybeTextScalerOf(context);
-    if (_textScaler != scaler) _markNeedRebuild();
-    _textScaler = scaler;
-  }
+  String _format(num value) =>
+      (value < 0 ? '-' : '') +
+      formatDigits(
+        value,
+        fractionDigits: widget.fractionDigits,
+        enableSeparator: widget.enableSeparator,
+        separateSymbol: widget.separateSymbol,
+        separateLength: widget.separateLength,
+        decimalSeparator: widget.decimalSeparator,
+      );
 
   @override
   void didUpdateWidget(AnimatedDigitWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Style/format changes invalidate the digit cells; value changes animate them.
-    if (oldWidget.textStyle != widget.textStyle ||
-        oldWidget.digitHeight != widget.digitHeight ||
-        oldWidget.fractionDigits != widget.fractionDigits ||
-        oldWidget.enableSeparator != widget.enableSeparator ||
-        oldWidget.separateSymbol != widget.separateSymbol ||
-        oldWidget.separateLength != widget.separateLength ||
-        oldWidget.decimalSeparator != widget.decimalSeparator ||
-        oldWidget.curve != widget.curve ||
-        oldWidget.duration != widget.duration) {
-      _markNeedRebuild();
+    _controller.duration = widget.duration;
+    if (oldWidget.curve != widget.curve) {
+      _roll.dispose();
+      _roll = CurvedAnimation(parent: _controller, curve: widget.curve);
     }
+    if (oldWidget.value == widget.value) return;
+    // ponytail: a roll cut short restarts from the value it was heading to (a quick re-pick skips a few frames)
+    _from = _format(oldWidget.value);
+    _rising = widget.value > oldWidget.value;
+    _glyphs = null;
+    _controller.forward(from: 0);
   }
 
   @override
-  void reassemble() {
-    super.reassemble();
-    _markNeedRebuild();
+  void dispose() {
+    _roll.dispose();
+    _controller.dispose();
+    super.dispose();
   }
 
-  @override
-  void didChangeAccessibilityFeatures() {
-    super.didChangeAccessibilityFeatures();
-    setState(_markNeedRebuild);
+  /// place of each character, counted from the decimal point (1 units, 2 tens, … 0 the point, -1 tenths) so the same
+  /// place lines up in both numbers, whatever their lengths
+  Map<int, String> _places(String text) {
+    final int point = text.contains(widget.decimalSeparator) ? text.indexOf(widget.decimalSeparator) : text.length;
+    return <int, String>{for (int i = 0; i < text.length; i++) point - i: text[i]};
   }
 
-  String _formatted() => formatDigits(
-    _value,
-    fractionDigits: widget.fractionDigits,
-    enableSeparator: widget.enableSeparator,
-    separateSymbol: widget.separateSymbol ?? '',
-    separateLength: widget.separateLength,
-    decimalSeparator: widget.decimalSeparator,
-  );
+  /// measured as [Text] draws them: the inherited style and text scale
+  ({Map<String, double> widths, double height}) _measure(String chars) {
+    final TextStyle style = DefaultTextStyle.of(context).style.merge(widget.textStyle);
+    final TextScaler scaler = MediaQuery.maybeTextScalerOf(context) ?? TextScaler.noScaling;
+    final Map<String, double> widths = <String, double>{};
+    double height = 0;
+    for (final String char in chars.split('').toSet()) {
+      final TextPainter painter = TextPainter(
+        text: TextSpan(text: char, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+      )..layout();
+      widths[char] = painter.width;
+      if (painter.height > height) height = painter.height;
+      painter.dispose();
+    }
+    return (widths: widths, height: height);
+  }
+
+  Widget _odometer(String to, double t) {
+    final Map<int, String> from = _places(_from), next = _places(to);
+    final List<int> places = <int>{...from.keys, ...next.keys}.toList()..sort((int a, int b) => b.compareTo(a));
+    final ({Map<String, double> widths, double height}) glyphs = _glyphs ??= _measure('$_from$to');
+    final double travel = (_rising ? 1 : -1) * glyphs.height;
+    Widget glyph(String char, double dy, double opacity) => Transform.translate(
+      offset: Offset(0, dy),
+      child: Opacity(
+        opacity: opacity,
+        child: Text(char, style: widget.textStyle, softWrap: false),
+      ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      textDirection: TextDirection.ltr,
+      children: [
+        for (final int place in places)
+          if (from[place] == next[place])
+            Text(next[place]!, style: widget.textStyle)
+          else
+            ClipRect(
+              child: SizedBox(
+                width: (glyphs.widths[from[place]] ?? 0) * (1 - t) + (glyphs.widths[next[place]] ?? 0) * t,
+                height: glyphs.height,
+                // the slot is narrower than a glyph while it grows or shrinks: draw the glyph whole and let the clip cut it
+                child: OverflowBox(
+                  minWidth: 0,
+                  maxWidth: double.infinity,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      if (from[place] != null) glyph(from[place]!, -travel * t, 1 - t),
+                      if (next[place] != null) glyph(next[place]!, travel * (1 - t), t),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (_dirty || _widgets.isEmpty) {
-      _rebuild(_formatted());
-    } else {
-      _update();
-    }
-    _dirty = false;
-
-    return SizedBox(
-      height: widget.digitHeight,
-      child: Directionality(
+    final String to = _format(widget.value);
+    final String prefix = widget.prefix ?? '', currency = widget.currency ?? '', suffix = widget.suffix ?? '';
+    return Semantics(
+      label: '$prefix$to$currency$suffix',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         textDirection: TextDirection.ltr,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (widget.prefix?.trim().isNotEmpty ?? false) _text(widget.prefix!.trim()),
-            _buildNegativeSymbol(),
-            ..._widgets,
-            if (widget.currency?.trim().isNotEmpty ?? false) _text(widget.currency!.trim()),
-            if (widget.suffix?.trim().isNotEmpty ?? false) _text(widget.suffix!.trim()),
-          ],
-        ),
+        children: [
+          if (prefix.isNotEmpty) Text(prefix, style: widget.textStyle),
+          AnimatedBuilder(
+            animation: _roll,
+            builder: (BuildContext context, _) =>
+                _controller.isAnimating ? _odometer(to, _roll.value) : Text(to, style: widget.textStyle, textDirection: TextDirection.ltr),
+          ),
+          if (currency.isNotEmpty) Text(currency, style: widget.textStyle),
+          if (suffix.isNotEmpty) Text(suffix, style: widget.textStyle),
+        ],
       ),
-    );
-  }
-
-  Widget _text(String val, [Key? key]) => Text(val, key: key, style: widget.textStyle, textAlign: TextAlign.start);
-
-  void _rebuild(String value) {
-    _widgets
-      ..clear()
-      ..addAll([for (var i = 0; i < value.length; i++) _buildSingleWidget(value[i])]);
-  }
-
-  void _update() {
-    final String newValue = _formatted();
-    final int lenNew = newValue.length;
-    final int lenOld = _widgets.length;
-    if (lenNew != lenOld) {
-      // ponytail: a length change (e.g. 99 -> 100) rebuilds the cells without animating, as upstream did.
-      _rebuild(newValue);
-      return;
-    }
-    for (var i = 0; i < lenNew; i++) {
-      final key = _widgets[i].key! as GlobalKey<_AnimatedSingleWidgetState>;
-      key.currentState?.setValue(newValue[i]);
-    }
-  }
-
-  Widget _buildNegativeSymbol() {
-    const symbolKey = ValueKey('_AdwChildSymbol');
-    return AnimatedCrossFade(
-      key: const ValueKey('_AdwAnimaNegativeSymbol'),
-      firstChild: _text('', symbolKey),
-      secondChild: _text('-', symbolKey),
-      firstCurve: widget.curve,
-      secondCurve: widget.curve,
-      sizeCurve: widget.curve,
-      duration: widget.duration,
-      reverseDuration: widget.duration,
-      crossFadeState: _isNegative ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-    );
-  }
-
-  _AnimatedSingleWidget _buildSingleWidget(String value) {
-    return _AnimatedSingleWidget(
-      key: GlobalKey<_AnimatedSingleWidgetState>(),
-      value: value,
-      textStyle: widget.textStyle,
-      curve: widget.curve,
-      duration: widget.duration,
-      digitHeight: widget.digitHeight,
     );
   }
 }
@@ -226,89 +219,4 @@ String formatDigits(
   if (fractionDigits <= 0) return integer;
   final String fraction = (parts.length > 1 ? parts[1] : '').padRight(fractionDigits, '0').substring(0, fractionDigits);
   return '$integer$decimalSeparator$fraction';
-}
-
-class _AnimatedSingleWidget extends StatefulWidget {
-  const _AnimatedSingleWidget({
-    super.key,
-    required this.value,
-    required this.curve,
-    required this.duration,
-    required this.textStyle,
-    required this.digitHeight,
-  });
-
-  final String value;
-  final Curve curve;
-  final Duration duration;
-  final TextStyle textStyle;
-  final double digitHeight;
-
-  @override
-  State<_AnimatedSingleWidget> createState() => _AnimatedSingleWidgetState();
-}
-
-class _AnimatedSingleWidgetState extends State<_AnimatedSingleWidget> {
-  late double _scrollOffset = (int.tryParse(widget.value) ?? 0) * widget.digitHeight;
-  late final ScrollController _scrollController = ScrollController(initialScrollOffset: _scrollOffset);
-  late String _value = widget.value;
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  void setValue(String newValue) {
-    final int? from = int.tryParse(_value);
-    final int? to = int.tryParse(newValue);
-    if (_value == newValue) return;
-    setState(() => _value = newValue);
-    if (from == null || to == null) return;
-    // Always roll forward: 9 -> 1 scrolls through 0 instead of backwards.
-    _scrollOffset += (from > to ? 10 - from + to : to - from) * widget.digitHeight;
-    // After the frame: starting a scroll mid-build would notify ancestor scroll listeners during build.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _scrollController.hasClients) {
-        _scrollController.animateTo(_scrollOffset, duration: widget.duration, curve: widget.curve);
-      }
-    });
-  }
-
-  bool get _isNumber => int.tryParse(_value) != null;
-
-  TextStyle get _style => _isNumber ? widget.textStyle.copyWith(fontFeatures: const [FontFeature.tabularFigures()]) : widget.textStyle;
-
-  // ponytail: upstream per-glyph width offsets (tuned to one font) dropped; measured tabular width instead.
-  double get _cellWidth {
-    final painter = TextPainter(
-      text: TextSpan(text: _value, style: DefaultTextStyle.of(context).style.merge(_style)),
-      textDirection: TextDirection.ltr,
-      textScaler: MediaQuery.textScalerOf(context),
-    )..layout();
-    final width = painter.width.ceilToDouble();
-    painter.dispose();
-    return width;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedContainer(
-      height: widget.digitHeight,
-      width: _cellWidth,
-      duration: widget.duration,
-      child: _isNumber
-          ? ScrollConfiguration(
-              behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-              child: ListView.builder(
-                controller: _scrollController,
-                padding: EdgeInsets.zero,
-                itemExtent: widget.digitHeight,
-                physics: const NeverScrollableScrollPhysics(),
-                itemBuilder: (_, i) => Text('${i % 10}', style: _style),
-              ),
-            )
-          : Text(_value, style: _style),
-    );
-  }
 }
