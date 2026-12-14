@@ -1,3 +1,7 @@
+## 0.1.1
+
+- Add repository link.
+
 ## 0.1.0
 
 - Initial release, derived from [animated_digit](https://pub.dev/packages/animated_digit) 3.x.
