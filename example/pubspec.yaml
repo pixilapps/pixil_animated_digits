@@ -1,0 +1,15 @@
+name: pixil_animated_digits_example
+publish_to: none
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  pixil_animated_digits:
+    path: ..
+  material_ui: any
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
